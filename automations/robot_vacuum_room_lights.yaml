@@ -1,0 +1,927 @@
+blueprint:
+  name: Robot Vacuum – Room Lights Follow the Robot
+  description: >-
+    Während der Reinigung geht das Licht in dem Raum an, in dem sich der
+    Saugroboter gerade befindet. Verlässt er den Raum, werden die Lampen nach
+    einer einstellbaren Zeit auf ihre **ursprüngliche Helligkeit und Farbe**
+    zurückgesetzt und (wenn sie vorher aus waren) wieder ausgeschaltet.
+    Präsenz-Automationen der Räume werden während der Reinigung pausiert.
+
+
+    **Funktionen**
+
+    - Beliebig viele Räume (Name *oder* Raum-ID aus der Karte)
+
+    - Pro Raum: Lampen, Helligkeit, „nur Helligkeit“ oder „Helligkeit + Farbe“,
+      Präsenz-Automationen
+
+    - Ursprünglicher Zustand wird pro Lampe gemerkt – auch Farbe/Helligkeit von
+      Lampen, die vorher aus waren
+
+    - Lichtgruppen werden in einzelne Lampen aufgelöst, jede Lampe wird
+      einzeln gemerkt und zurückgesetzt
+
+    - Ausschalt- und Einschaltverzögerung (gegen Flackern an Türschwellen)
+
+    - Prüft die Raumnamen gegen die Karte und meldet Tippfehler
+
+    - Zeitfenster, Wochentage, Dunkelheit, Helligkeitssensor, eigene Bedingungen
+  domain: automation
+  author: Fabian
+  source_url: https://github.com/fabpx/ha-blueprints/blob/main/automations/robot_vacuum_room_lights.yaml
+  homeassistant:
+    min_version: "2025.4.0"
+  input:
+    roboter:
+      name: Saugroboter
+      icon: mdi:robot-vacuum
+      input:
+        vacuum_entity:
+          name: Saugroboter
+          selector:
+            entity:
+              filter:
+                - domain: vacuum
+        room_sensor:
+          name: Raumsensor
+          description: Sensor, der den aktuellen Raum des Roboters liefert (z. B. `sensor.<roboter>_current_room`).
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        map_entity:
+          name: Karte (optional)
+          description: >-
+            Kamera-Entität der Karte. Damit kannst du Räume auch über ihre ID
+            angeben und Tippfehler werden erkannt.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: camera
+
+    raeume:
+      name: Räume
+      icon: mdi:floor-plan
+      input:
+        rooms:
+          name: Räume
+          description: >-
+            Mit „Hinzufügen“ beliebig viele Räume anlegen. **Raum**: Name wie in
+            der App (z. B. „Küche“) oder die Raum-ID aus der Karte (z. B. „5“).
+            Mehrere mit Komma trennen. **Effekt**: exakt wie in `effect_list`
+            der Lampe (Entwicklerwerkzeuge → Zustände), z. B. „Daylight“.
+            Wird nur bei Lampen angewendet, die diesen Effekt kennen.
+          default:
+            - room: Wohnzimmer
+              lights: []
+              brightness: 100
+              control: brightness
+              color: [255, 255, 255]
+              effect: ""
+              presence: []
+          selector:
+            object:
+              multiple: true
+              label_field: room
+              fields:
+                room:
+                  label: Raum (Name oder ID aus der Karte)
+                  required: true
+                  selector:
+                    text:
+                lights:
+                  label: Lampen
+                  selector:
+                    entity:
+                      multiple: true
+                      filter:
+                        - domain: light
+                brightness:
+                  label: Helligkeit
+                  selector:
+                    number:
+                      min: 1
+                      max: 100
+                      unit_of_measurement: "%"
+                      mode: slider
+                control:
+                  label: Steuerung
+                  selector:
+                    select:
+                      options:
+                        - { label: Nur Helligkeit, value: brightness }
+                        - { label: Helligkeit + Farbe, value: color }
+                color:
+                  label: Farbe (nur bei „Helligkeit + Farbe“)
+                  selector:
+                    color_rgb:
+                effect:
+                  label: Effekt/Szene während der Reinigung (optional)
+                  selector:
+                    text:
+                presence:
+                  label: Präsenz-Automationen (werden während der Reinigung pausiert)
+                  selector:
+                    entity:
+                      multiple: true
+                      filter:
+                        - domain: automation
+
+    licht:
+      name: Licht-Verhalten
+      icon: mdi:lightbulb-on-outline
+      collapsed: true
+      input:
+        leave_delay:
+          name: Verzögerung nach Verlassen des Raums
+          description: >-
+            So lange bleibt das Licht nach dem Verlassen an. Fährt der Roboter
+            in dieser Zeit zurück, bleibt es einfach an.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 600
+              unit_of_measurement: s
+        on_delay:
+          name: Einschaltverzögerung
+          description: >-
+            Licht erst einschalten, wenn der Roboter so lange im Raum ist
+            (z. B. 5 s, damit es beim kurzen Durchfahren des Flurs nicht angeht).
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 120
+              unit_of_measurement: s
+        transition:
+          name: Übergangszeit beim Einschalten
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 10
+              step: 0.5
+              unit_of_measurement: s
+        learn_off_lights:
+          name: Ursprungswerte ausgeschalteter Lampen ermitteln
+          description: >-
+            Home Assistant kennt Farbe/Helligkeit einer ausgeschalteten Lampe
+            nicht. Ist dies aktiv, wird die Lampe zuerst kurz „normal“
+            eingeschaltet (sie leuchtet dann in ihrem letzten Zustand), dieser
+            wird gemerkt und erst danach auf die Saugroboter-Einstellung
+            umgestellt. Beim Zurücksetzen bekommt sie genau diese Werte wieder.
+          default: true
+          selector:
+            boolean:
+        final_mode:
+          name: Zustand nach dem Zurücksetzen
+          default: previous
+          selector:
+            select:
+              options:
+                - { label: "Wie vorher (war an → bleibt an, war aus → aus)", value: previous }
+                - { label: Immer ausschalten, value: "off" }
+        fallback_brightness:
+          name: Ersatz-Helligkeit
+          description: Falls der Ursprungszustand nicht ermittelt werden konnte.
+          default: 100
+          selector:
+            number:
+              min: 1
+              max: 100
+              unit_of_measurement: "%"
+        fallback_kelvin:
+          name: Ersatz-Farbtemperatur
+          description: Falls der Ursprungszustand nicht ermittelt werden konnte.
+          default: 2700
+          selector:
+            color_temp:
+              unit: kelvin
+              min: 2000
+              max: 6500
+
+    aktivierung:
+      name: Wann soll die Funktion aktiv sein?
+      icon: mdi:clock-outline
+      collapsed: true
+      input:
+        time_start:
+          name: Aktiv ab
+          default: "00:00:00"
+          selector:
+            time:
+        time_end:
+          name: Aktiv bis
+          description: Über Mitternacht (z. B. 17:00–07:00) funktioniert.
+          default: "23:59:59"
+          selector:
+            time:
+        weekdays:
+          name: Wochentage
+          default: [mon, tue, wed, thu, fri, sat, sun]
+          selector:
+            select:
+              multiple: true
+              options:
+                - { label: Montag, value: mon }
+                - { label: Dienstag, value: tue }
+                - { label: Mittwoch, value: wed }
+                - { label: Donnerstag, value: thu }
+                - { label: Freitag, value: fri }
+                - { label: Samstag, value: sat }
+                - { label: Sonntag, value: sun }
+        only_dark:
+          name: Nur bei Dunkelheit (Sonne unter Horizont)
+          default: false
+          selector:
+            boolean:
+        lux_sensor:
+          name: Helligkeitssensor (optional)
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: illuminance
+        lux_threshold:
+          name: Nur aktiv unter
+          default: 50
+          selector:
+            number:
+              min: 0
+              max: 2000
+              unit_of_measurement: lx
+              mode: box
+        extra_conditions:
+          name: Zusätzliche Bedingungen (optional)
+          default: []
+          selector:
+            condition:
+
+    ablauf:
+      name: Ablauf & Sicherheit
+      icon: mdi:cog-outline
+      collapsed: true
+      input:
+        end_states:
+          name: Reinigung gilt als beendet bei
+          description: >-
+            Danach (plus Verzögerung) wird alles zurückgesetzt. Auf dem Rückweg
+            zur Station bleibt das Licht unverändert, bis der Roboter angedockt ist.
+          default: [docked, idle]
+          selector:
+            select:
+              multiple: true
+              options:
+                - { label: In der Station, value: docked }
+                - { label: Leerlauf, value: idle }
+                - { label: Kehrt zur Station zurück, value: returning }
+                - { label: Pausiert, value: paused }
+                - { label: Fehler, value: error }
+        follow_return:
+          name: Licht folgt auch auf dem Rückweg zur Station
+          default: false
+          selector:
+            boolean:
+        presence_delay:
+          name: Präsenz-Automationen wieder aktivieren nach
+          description: >-
+            Wartezeit nach dem Zurücksetzen, damit Bewegungsmelder, die der
+            Roboter ausgelöst hat, erst wieder „frei“ melden.
+          default: 60
+          selector:
+            number:
+              min: 0
+              max: 900
+              unit_of_measurement: s
+        presence_on_ha_start:
+          name: Präsenz-Automationen nach HA-Neustart reaktivieren
+          description: >-
+            Wird Home Assistant während einer Reinigung neu gestartet, bleiben
+            die Präsenz-Automationen sonst aus. Schaltet beim Start alle
+            eingetragenen Präsenz-Automationen ein, sofern der Roboter nicht reinigt.
+          default: true
+          selector:
+            boolean:
+        max_runtime:
+          name: Sicherheits-Abbruch nach
+          default: 240
+          selector:
+            number:
+              min: 10
+              max: 720
+              unit_of_measurement: min
+        mapping_check:
+          name: Raumnamen gegen die Karte prüfen
+          description: Meldet per Benachrichtigung, wenn ein Raum nicht in der Karte existiert.
+          default: true
+          selector:
+            boolean:
+
+    aktionen:
+      name: Zusätzliche Aktionen (optional)
+      icon: mdi:script-text-outline
+      collapsed: true
+      input:
+        start_actions:
+          name: Aktionen beim Start
+          default: []
+          selector:
+            action:
+        end_actions:
+          name: Aktionen nach dem Ende
+          default: []
+          selector:
+            action:
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input vacuum_entity
+    to: cleaning
+    id: clean
+  - trigger: homeassistant
+    event: start
+    id: ha_start
+
+variables:
+  vacuum_entity: !input vacuum_entity
+  room_sensor: !input room_sensor
+  map_entity: !input map_entity
+  rooms_raw: !input rooms
+  leave_delay: !input leave_delay
+  on_delay: !input on_delay
+  transition: !input transition
+  learn_off_lights: !input learn_off_lights
+  final_mode: !input final_mode
+  fallback_brightness: !input fallback_brightness
+  fallback_kelvin: !input fallback_kelvin
+  only_dark: !input only_dark
+  lux_sensor: !input lux_sensor
+  lux_threshold: !input lux_threshold
+  end_states: !input end_states
+  follow_return: !input follow_return
+  presence_delay: !input presence_delay
+  presence_on_ha_start: !input presence_on_ha_start
+  max_runtime: !input max_runtime
+  mapping_check: !input mapping_check
+  color_modes: [hs, xy, rgb, rgbw, rgbww]
+
+  # Räume aus der Karte (Karten-Kamera → Attribut "rooms")
+  map_rooms: >-
+    {% set raw = state_attr(map_entity, 'rooms') if map_entity else none %}
+    {% set ns = namespace(r=[]) %}
+    {% if raw is mapping %}{% set raw = raw.values() | list %}{% endif %}
+    {% for v in (raw or []) %}
+      {% if v is mapping and 'room_id' in v %}
+        {% set ns.r = ns.r + [{'id': v.room_id | string,
+              'names': [v.get('name', ''), v.get('custom_name', '')]
+                       | map('lower') | map('trim') | reject('eq', '') | unique | list,
+              'label': v.get('custom_name') or v.get('name', '')}] %}
+      {% elif v is iterable and v is not string %}
+        {% for w in v %}{% if w is mapping and 'room_id' in w %}
+          {% set ns.r = ns.r + [{'id': w.room_id | string,
+                'names': [w.get('name', ''), w.get('custom_name', '')]
+                         | map('lower') | map('trim') | reject('eq', '') | unique | list,
+                'label': w.get('custom_name') or w.get('name', '')}] %}
+        {% endif %}{% endfor %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.r }}
+
+  # Normalisierte Raumliste mit Erkennungs-Tokens (Namen + "id:<n>")
+  room_list: >-
+    {% set ns = namespace(out=[]) %}
+    {% for r in (rooms_raw or []) %}
+      {% set l = r.get('lights') or [] %}{% set l = [l] if l is string else l %}
+      {% set p = r.get('presence') or [] %}{% set p = [p] if p is string else p %}
+      {% set mem = namespace(l=[], unexp=[]) %}
+      {% for x in l %}
+        {% set ex = expand(x) | map(attribute='entity_id') | select('match', 'light[.]') | list %}
+        {% set mem.l = mem.l + (ex if ex | count > 0 else [x]) %}
+        {% if ex == [x] and (state_attr(x, 'is_hue_group') or state_attr(x, 'lights') is not none) %}
+          {% set mem.unexp = mem.unexp + [x] %}
+        {% endif %}
+      {% endfor %}
+      {% set t = namespace(tok=[], unknown=[]) %}
+      {% for raw_tok in ((r.get('room') or '') | string).split(',') %}
+        {% set tok = raw_tok | trim | lower %}
+        {% if tok %}
+          {% set hit = namespace(found=false) %}
+          {% if tok is match('^[0-9]+$') %}
+            {% set t.tok = t.tok + ['id:' ~ tok] %}
+            {% for m in map_rooms %}{% if m.id == tok %}
+              {% set t.tok = t.tok + m.names %}{% set hit.found = true %}
+            {% endif %}{% endfor %}
+          {% else %}
+            {% set t.tok = t.tok + [tok] %}
+            {% for m in map_rooms %}{% if tok in m.names %}
+              {% set t.tok = t.tok + ['id:' ~ m.id] + m.names %}{% set hit.found = true %}
+            {% endif %}{% endfor %}
+          {% endif %}
+          {% if not hit.found %}{% set t.unknown = t.unknown + [raw_tok | trim] %}{% endif %}
+        {% endif %}
+      {% endfor %}
+      {% set ns.out = ns.out + [{
+          'label': r.get('room') or ('Raum ' ~ loop.index),
+          'tokens': t.tok | unique | list,
+          'unknown': t.unknown,
+          'lights': l,
+          'members': mem.l | unique | list,
+          'unexpanded': mem.unexp,
+          'brightness': r.get('brightness', 100) | int(100),
+          'control': r.get('control', 'brightness'),
+          'color': r.get('color') or [255, 255, 255],
+          'effect': (r.get('effect') or '') | string | trim,
+          'presence': p}] %}
+    {% endfor %}
+    {{ ns.out }}
+  all_lights: "{{ room_list | map(attribute='members') | sum(start=[]) | unique | list }}"
+  unexpanded_groups: "{{ room_list | map(attribute='unexpanded') | sum(start=[]) | unique | list }}"
+  all_presence: "{{ room_list | map(attribute='presence') | sum(start=[]) | unique | list }}"
+
+actions:
+  # ------------------------------------------------ HA-Neustart: Präsenz reaktivieren
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'ha_start' }}"
+    then:
+      - if:
+          - condition: template
+            value_template: >-
+              {{ presence_on_ha_start and all_presence | count > 0
+                 and not is_state(vacuum_entity, 'cleaning') }}
+        then:
+          - delay: 30
+          - action: automation.turn_on
+            target:
+              entity_id: "{{ all_presence }}"
+      - stop: HA-Start behandelt
+
+  # ------------------------------------------------ Aktivierungsbedingungen
+  - if:
+      - condition: not
+        conditions:
+          - condition: and
+            conditions:
+              - condition: time
+                after: !input time_start
+                before: !input time_end
+                weekday: !input weekdays
+              - condition: template
+                value_template: >-
+                  {{ (not only_dark or is_state('sun.sun', 'below_horizon'))
+                     and (not lux_sensor
+                          or states(lux_sensor) | float(0) < lux_threshold | float(0)) }}
+              - condition: and
+                conditions: !input extra_conditions
+              - condition: template
+                value_template: "{{ all_lights | count > 0 }}"
+    then:
+      - stop: Bedingungen nicht erfüllt
+
+  # ------------------------------------------------ Start: Zustand sichern
+  - variables:
+      start_ts: "{{ as_timestamp(now()) }}"
+      orig: >-
+        {% set ns = namespace(items=[]) %}
+        {% for e in all_lights %}
+          {% set ns.items = ns.items + [(e, {
+              'state': states(e),
+              'brightness': state_attr(e, 'brightness'),
+              'color_mode': state_attr(e, 'color_mode'),
+              'color_temp_kelvin': state_attr(e, 'color_temp_kelvin'),
+              'hs_color': state_attr(e, 'hs_color'),
+              'xy_color': state_attr(e, 'xy_color'),
+              'rgb_color': state_attr(e, 'rgb_color'),
+              'rgbw_color': state_attr(e, 'rgbw_color'),
+              'rgbww_color': state_attr(e, 'rgbww_color'),
+              'effect': state_attr(e, 'effect')})] %}
+        {% endfor %}
+        {{ dict(ns.items) }}
+      learned: {}
+      touched: []
+      effected: []
+      current_idx: -1
+      pending_on: { i: -1, due: 0 }
+      pending_off: []
+      done: false
+      presence_was_on: "{{ all_presence | select('is_state', 'on') | list }}"
+
+  - alias: Raumnamen gegen Karte prüfen
+    if:
+      - condition: template
+        value_template: >-
+          {{ mapping_check and map_rooms | count > 0
+             and room_list | map(attribute='unknown') | sum(start=[]) | count > 0 }}
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "vacuum_room_light_mapping"
+          title: Saugroboter-Licht – unbekannte Räume
+          message: |-
+            Diese Räume wurden in der Karte nicht gefunden: **{{ room_list | map(attribute='unknown') | sum(start=[]) | join(', ') }}**
+
+            Verfügbare Räume (Name = ID):
+            {% for m in map_rooms | sort(attribute='id') -%}
+            - {{ m.label }} = {{ m.id }}
+            {% endfor %}
+
+  - alias: Hinweis auf nicht auflösbare Gruppen
+    if:
+      - condition: template
+        value_template: "{{ unexpanded_groups | count > 0 }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "vacuum_room_light_groups"
+          title: Saugroboter-Licht – Gruppen ohne Einzellampen
+          message: |-
+            Bei diesen Gruppen sind die einzelnen Lampen in Home Assistant nicht
+            sichtbar. Es wird nur der Gruppenwert gemerkt – unterschiedliche
+            Einstellungen der einzelnen Lampen gehen verloren:
+            {% for g in unexpanded_groups -%}
+            - {{ state_attr(g, 'friendly_name') or g }} (`{{ g }}`)
+            {% endfor %}
+            Tipp: Trage im Raum stattdessen die einzelnen Lampen ein oder lege
+            eine Lichtgruppe als Helfer in Home Assistant an.
+
+  - alias: Präsenz-Automationen pausieren
+    if:
+      - condition: template
+        value_template: "{{ presence_was_on | count > 0 }}"
+    then:
+      - action: automation.turn_off
+        target:
+          entity_id: "{{ presence_was_on }}"
+
+  - choose: []
+    default: !input start_actions
+
+  # ------------------------------------------------ Hauptschleife
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ not done }}"
+      sequence:
+        - variables:
+            now_ts: "{{ as_timestamp(now()) }}"
+            vstate: "{{ states(vacuum_entity) }}"
+            follow: >-
+              {{ vstate == 'cleaning' or (follow_return and vstate == 'returning') }}
+            sensor_state: "{{ states(room_sensor) }}"
+            sensor_valid: >-
+              {{ sensor_state not in ['unknown', 'unavailable', 'none', ''] }}
+            sensor_idx: >-
+              {% set toks = [sensor_state | lower | trim] %}
+              {% set rid = state_attr(room_sensor, 'room_id') %}
+              {% if rid is not none %}{% set toks = toks + ['id:' ~ rid] %}{% endif %}
+              {% set ns = namespace(i=-1) %}
+              {% for r in room_list %}
+                {% if ns.i == -1 and r.tokens | select('in', toks) | list | count > 0 %}
+                  {% set ns.i = loop.index0 %}
+                {% endif %}
+              {% endfor %}
+              {{ ns.i }}
+
+        - if:
+            - condition: template
+              value_template: >-
+                {{ vstate in end_states
+                   or now_ts > start_ts + max_runtime | float * 60 }}
+          then:
+            - variables:
+                done: true
+          else:
+            # ---- Raumwechsel erkennen
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ follow and sensor_valid and sensor_idx | int != current_idx | int }}
+              then:
+                - variables:
+                    pending_off: >-
+                      {% set keep = pending_off | rejectattr('i', 'eq', sensor_idx | int) | list %}
+                      {% if current_idx | int >= 0 %}
+                        {% set keep = keep | rejectattr('i', 'eq', current_idx | int) | list
+                           + [{'i': current_idx | int, 'due': now_ts + leave_delay | float}] %}
+                      {% endif %}
+                      {{ keep }}
+                    pending_on: >-
+                      {{ {'i': sensor_idx | int, 'due': now_ts + on_delay | float}
+                         if sensor_idx | int >= 0 else {'i': -1, 'due': 0} }}
+                    current_idx: "{{ sensor_idx | int }}"
+
+            # ---- Licht im aktuellen Raum einschalten (wenn fällig)
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ pending_on.i | int >= 0 and pending_on.i | int == current_idx | int
+                       and now_ts >= pending_on.due | float }}
+              then:
+                - variables:
+                    on_room: "{{ room_list[pending_on.i | int] }}"
+                    to_learn: >-
+                      {{ on_room.members
+                         | reject('in', touched) | reject('in', learned.keys() | list)
+                         | select('is_state', 'off') | list
+                         if learn_off_lights else [] }}
+                    pending_on: { i: -1, due: 0 }
+                - alias: Ursprungswerte ausgeschalteter Lampen ermitteln
+                  if:
+                    - condition: template
+                      value_template: "{{ to_learn | count > 0 }}"
+                  then:
+                    - action: light.turn_on
+                      target:
+                        entity_id: "{{ to_learn }}"
+                    - wait_template: >-
+                        {{ to_learn | select('is_state', 'on') | list | count == to_learn | count }}
+                      timeout: 5
+                      continue_on_timeout: true
+                    - delay:
+                        milliseconds: 800
+                    - variables:
+                        learned: >-
+                          {% set ns = namespace(items=learned.items() | list) %}
+                          {% for e in to_learn %}
+                            {% if is_state(e, 'on') %}
+                              {% set ns.items = ns.items + [(e, {
+                                  'state': 'on',
+                                  'brightness': state_attr(e, 'brightness'),
+                                  'color_mode': state_attr(e, 'color_mode'),
+                                  'color_temp_kelvin': state_attr(e, 'color_temp_kelvin'),
+                                  'hs_color': state_attr(e, 'hs_color'),
+                                  'xy_color': state_attr(e, 'xy_color'),
+                                  'rgb_color': state_attr(e, 'rgb_color'),
+                                  'rgbw_color': state_attr(e, 'rgbw_color'),
+                                  'rgbww_color': state_attr(e, 'rgbww_color'),
+                                  'effect': state_attr(e, 'effect')})] %}
+                            {% endif %}
+                          {% endfor %}
+                          {{ dict(ns.items) }}
+                - alias: Lampen auf Saugroboter-Einstellung
+                  repeat:
+                    for_each: "{{ on_room.lights }}"
+                    sequence:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ repeat.item }}"
+                        data: >-
+                          {% set modes = state_attr(repeat.item, 'supported_color_modes') or [] %}
+                          {% set fx = on_room.effect %}
+                          {% set use_fx = fx != '' and fx in (state_attr(repeat.item, 'effect_list') or []) %}
+                          {% set d = {} %}
+                          {% if modes | reject('eq', 'onoff') | list | count > 0 %}
+                            {% set d = dict(d, brightness_pct=on_room.brightness) %}
+                          {% endif %}
+                          {% if use_fx %}
+                            {% set d = dict(d, effect=fx) %}
+                          {% elif on_room.control == 'color'
+                                and modes | select('in', color_modes) | list | count > 0 %}
+                            {% set d = dict(d, rgb_color=on_room.color) %}
+                          {% endif %}
+                          {% if transition | float(0) > 0 %}
+                            {% set d = dict(d, transition=transition | float) %}
+                          {% endif %}
+                          {{ d }}
+                - variables:
+                    touched: "{{ (touched + on_room.members) | unique | list }}"
+                    effected: >-
+                      {% set ns = namespace(l=effected) %}
+                      {% for e in on_room.members %}
+                        {% if on_room.effect != ''
+                              and on_room.effect in (state_attr(e, 'effect_list') or []) %}
+                          {% set ns.l = ns.l + [e] %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.l | unique | list }}
+
+            # ---- Verlassene Räume zurücksetzen (wenn fällig)
+            - variables:
+                due_rooms: >-
+                  {{ pending_off | selectattr('due', 'le', now_ts) | map(attribute='i') | list }}
+            - if:
+                - condition: template
+                  value_template: "{{ due_rooms | count > 0 }}"
+              then:
+                - variables:
+                    pending_off: >-
+                      {{ pending_off | rejectattr('i', 'in', due_rooms) | list }}
+                    keep_on: >-
+                      {{ room_list[current_idx | int].members if current_idx | int >= 0 else [] }}
+                    restore_list: >-
+                      {% set ns = namespace(l=[]) %}
+                      {% for i in due_rooms %}{% set ns.l = ns.l + room_list[i].members %}{% endfor %}
+                      {{ ns.l | unique | reject('in', keep_on) | select('in', touched) | list }}
+                - alias: Lampen auf Ursprungszustand setzen
+                  repeat:
+                    for_each: "{{ restore_list }}"
+                    sequence:
+                      - variables:
+                          rd: >-
+                            {% set e = repeat.item %}
+                            {% set o = orig.get(e, {}) %}
+                            {% set src = o if o.get('state') == 'on' else learned.get(e) %}
+                            {% set modes = state_attr(e, 'supported_color_modes') or [] %}
+                            {% set fxl = state_attr(e, 'effect_list') or [] %}
+                            {% set ofx = src.get('effect') if src else none %}
+                            {% set restore_fx = ofx is string and ofx | lower not in ['none', 'off', ''] and ofx in fxl %}
+                            {% set d = {} %}
+                            {% if restore_fx %}
+                              {% set d = dict(d, effect=ofx) %}
+                            {% elif e in effected %}
+                              {% set neutral = fxl | select('in', ['None', 'none', 'Off', 'off', 'Solid', 'solid', 'Normal', 'normal']) | list %}
+                              {% if ofx is string and ofx in fxl %}
+                                {% set d = dict(d, effect=ofx) %}
+                              {% elif neutral | count > 0 %}
+                                {% set d = dict(d, effect=neutral[0]) %}
+                              {% endif %}
+                            {% endif %}
+                            {% if modes | reject('eq', 'onoff') | list | count > 0 %}
+                              {% if src and src.get('brightness') %}
+                                {% set d = dict(d, brightness=src.brightness) %}
+                                {% set cm = src.get('color_mode') if not restore_fx else none %}
+                                {% if cm == 'color_temp' and src.get('color_temp_kelvin') %}
+                                  {% set d = dict(d, color_temp_kelvin=src.color_temp_kelvin) %}
+                                {% elif cm == 'hs' and src.get('hs_color') %}
+                                  {% set d = dict(d, hs_color=src.hs_color) %}
+                                {% elif cm == 'xy' and src.get('xy_color') %}
+                                  {% set d = dict(d, xy_color=src.xy_color) %}
+                                {% elif cm == 'rgb' and src.get('rgb_color') %}
+                                  {% set d = dict(d, rgb_color=src.rgb_color) %}
+                                {% elif cm == 'rgbw' and src.get('rgbw_color') %}
+                                  {% set d = dict(d, rgbw_color=src.rgbw_color) %}
+                                {% elif cm == 'rgbww' and src.get('rgbww_color') %}
+                                  {% set d = dict(d, rgbww_color=src.rgbww_color) %}
+                                {% endif %}
+                              {% else %}
+                                {% set d = dict(d, brightness_pct=fallback_brightness | int) %}
+                                {% if 'color_temp' in modes %}
+                                  {% set d = dict(d, color_temp_kelvin=fallback_kelvin | int) %}
+                                {% endif %}
+                              {% endif %}
+                            {% endif %}
+                            {{ d }}
+                          final_on: >-
+                            {{ final_mode == 'previous' and orig.get(repeat.item, {}).get('state') == 'on' }}
+                      - if:
+                          - condition: template
+                            value_template: "{{ final_on or rd | count > 0 }}"
+                        then:
+                          - action: light.turn_on
+                            target:
+                              entity_id: "{{ repeat.item }}"
+                            data: >-
+                              {{ dict(rd, transition=(transition | float(0) if final_on else 0)) }}
+                - variables:
+                    off_list: >-
+                      {% set ns = namespace(l=[]) %}
+                      {% for e in restore_list %}
+                        {% if not (final_mode == 'previous' and orig.get(e, {}).get('state') == 'on') %}
+                          {% set ns.l = ns.l + [e] %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.l }}
+                - alias: Danach ausschalten (wenn vorher aus)
+                  if:
+                    - condition: template
+                      value_template: "{{ off_list | count > 0 }}"
+                  then:
+                    - delay:
+                        milliseconds: 1200
+                    - action: light.turn_off
+                      target:
+                        entity_id: "{{ off_list }}"
+                - variables:
+                    touched: "{{ touched | reject('in', restore_list) | list }}"
+                    effected: "{{ effected | reject('in', restore_list) | list }}"
+
+            # ---- Auf nächstes Ereignis warten
+            - variables:
+                wait_s: >-
+                  {% set dues = pending_off | map(attribute='due') | list %}
+                  {% if pending_on.i | int >= 0 %}{% set dues = dues + [pending_on.due | float] %}{% endif %}
+                  {% if dues | count > 0 %}
+                    {{ [[(dues | min) - as_timestamp(now()) + 0.2, 0.5] | max, 300] | min | round(1) }}
+                  {% else %}300{% endif %}
+            - wait_for_trigger:
+                - trigger: state
+                  entity_id: !input room_sensor
+                  to: ~
+                - trigger: state
+                  entity_id: !input vacuum_entity
+                  to: ~
+              timeout:
+                seconds: "{{ wait_s | float }}"
+              continue_on_timeout: true
+
+  # ------------------------------------------------ Ende: alles zurücksetzen
+  - if:
+      - condition: template
+        value_template: "{{ touched | count > 0 }}"
+    then:
+      - delay:
+          seconds: "{{ leave_delay | int }}"
+      - variables:
+          restore_list: "{{ touched }}"
+      - alias: Lampen auf Ursprungszustand setzen
+        repeat:
+          for_each: "{{ restore_list }}"
+          sequence:
+            - variables:
+                rd: >-
+                  {% set e = repeat.item %}
+                  {% set o = orig.get(e, {}) %}
+                  {% set src = o if o.get('state') == 'on' else learned.get(e) %}
+                  {% set modes = state_attr(e, 'supported_color_modes') or [] %}
+                  {% set fxl = state_attr(e, 'effect_list') or [] %}
+                  {% set ofx = src.get('effect') if src else none %}
+                  {% set restore_fx = ofx is string and ofx | lower not in ['none', 'off', ''] and ofx in fxl %}
+                  {% set d = {} %}
+                  {% if restore_fx %}
+                    {% set d = dict(d, effect=ofx) %}
+                  {% elif e in effected %}
+                    {% set neutral = fxl | select('in', ['None', 'none', 'Off', 'off', 'Solid', 'solid', 'Normal', 'normal']) | list %}
+                    {% if ofx is string and ofx in fxl %}
+                      {% set d = dict(d, effect=ofx) %}
+                    {% elif neutral | count > 0 %}
+                      {% set d = dict(d, effect=neutral[0]) %}
+                    {% endif %}
+                  {% endif %}
+                  {% if modes | reject('eq', 'onoff') | list | count > 0 %}
+                    {% if src and src.get('brightness') %}
+                      {% set d = dict(d, brightness=src.brightness) %}
+                      {% set cm = src.get('color_mode') if not restore_fx else none %}
+                      {% if cm == 'color_temp' and src.get('color_temp_kelvin') %}
+                        {% set d = dict(d, color_temp_kelvin=src.color_temp_kelvin) %}
+                      {% elif cm == 'hs' and src.get('hs_color') %}
+                        {% set d = dict(d, hs_color=src.hs_color) %}
+                      {% elif cm == 'xy' and src.get('xy_color') %}
+                        {% set d = dict(d, xy_color=src.xy_color) %}
+                      {% elif cm == 'rgb' and src.get('rgb_color') %}
+                        {% set d = dict(d, rgb_color=src.rgb_color) %}
+                      {% elif cm == 'rgbw' and src.get('rgbw_color') %}
+                        {% set d = dict(d, rgbw_color=src.rgbw_color) %}
+                      {% elif cm == 'rgbww' and src.get('rgbww_color') %}
+                        {% set d = dict(d, rgbww_color=src.rgbww_color) %}
+                      {% endif %}
+                    {% else %}
+                      {% set d = dict(d, brightness_pct=fallback_brightness | int) %}
+                      {% if 'color_temp' in modes %}
+                        {% set d = dict(d, color_temp_kelvin=fallback_kelvin | int) %}
+                      {% endif %}
+                    {% endif %}
+                  {% endif %}
+                  {{ d }}
+                final_on: >-
+                  {{ final_mode == 'previous' and orig.get(repeat.item, {}).get('state') == 'on' }}
+            - if:
+                - condition: template
+                  value_template: "{{ final_on or rd | count > 0 }}"
+              then:
+                - action: light.turn_on
+                  target:
+                    entity_id: "{{ repeat.item }}"
+                  data: >-
+                    {{ dict(rd, transition=(transition | float(0) if final_on else 0)) }}
+      - variables:
+          off_list: >-
+            {% set ns = namespace(l=[]) %}
+            {% for e in restore_list %}
+              {% if not (final_mode == 'previous' and orig.get(e, {}).get('state') == 'on') %}
+                {% set ns.l = ns.l + [e] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.l }}
+      - alias: Danach ausschalten (wenn vorher aus)
+        if:
+          - condition: template
+            value_template: "{{ off_list | count > 0 }}"
+        then:
+          - delay:
+              milliseconds: 1200
+          - action: light.turn_off
+            target:
+              entity_id: "{{ off_list }}"
+      - variables:
+          touched: "{{ touched | reject('in', restore_list) | list }}"
+          effected: "{{ effected | reject('in', restore_list) | list }}"
+
+  - choose: []
+    default: !input end_actions
+
+  - alias: Präsenz-Automationen wieder aktivieren
+    if:
+      - condition: template
+        value_template: "{{ presence_was_on | count > 0 }}"
+    then:
+      - delay:
+          seconds: "{{ presence_delay | int }}"
+      - action: automation.turn_on
+        target:
+          entity_id: "{{ presence_was_on }}"
